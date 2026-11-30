@@ -578,9 +578,9 @@ SB.LiveEngine = function () {
           baseOptions: { modelAssetPath: handModel, delegate: delegate },
           runningMode: "VIDEO",
           numHands: 2,
-          minHandDetectionConfidence: 0.3,
-          minHandPresenceConfidence: 0.3,
-          minTrackingConfidence: 0.3,
+          minHandDetectionConfidence: 0.60,
+          minHandPresenceConfidence: 0.60,
+          minTrackingConfidence: 0.55,
         });
         return { pose: pose, hands: hands };
       }

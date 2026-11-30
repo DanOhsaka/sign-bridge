@@ -88,7 +88,7 @@ class SignBridgeLSTM:
         predicted_label = self.labels[predicted_index]
         confidence = float(probabilities[predicted_index])
 
-        MIN_CONFIDENCE = 0.90
+        MIN_CONFIDENCE = 0.8
 
         if confidence < MIN_CONFIDENCE:
             predicted_label = ""
