@@ -166,7 +166,7 @@ model = tf.keras.Sequential([
     ),
 
     tf.keras.layers.GRU(
-        32
+        64,
     ),
 
     tf.keras.layers.Dropout(
