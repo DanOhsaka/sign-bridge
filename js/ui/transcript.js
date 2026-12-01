@@ -43,10 +43,11 @@ SB.Transcript = function (container, opts) {
   var lastWordEl = null;
   var startedAt = null;
   var letterFinalizeTimer = null;
-  /* Fingerspelling is slow — 900ms sealed each letter alone (L→l, E→e…). */
-  var LETTER_JOIN_MS = 2800;
-  /* After a soft seal, still accept more letters into the same word. */
-  var LETTER_CONTINUE_MS = 3200;
+  var letterSuggestEl = null;
+  /* Soft-seal delay for an open joined run (visual LEAD → lead). */
+  var LETTER_JOIN_MS = 5000;
+  /* After soft seal, still accept more letters into the same word. */
+  var LETTER_CONTINUE_MS = 8000;
   var letterContinueUntil = 0;
 
   function setWorkspaceStatus(mode, live) {
@@ -145,6 +146,11 @@ SB.Transcript = function (container, opts) {
     return /^[A-Za-z]$/.test(String(text || "").trim());
   }
 
+  function wordLetters(span) {
+    return String(span && span.dataset.text != null ? span.dataset.text : "")
+      .replace(/\s+/g, "");
+  }
+
   function clearLetterTimer() {
     if (letterFinalizeTimer != null) {
       clearTimeout(letterFinalizeTimer);
@@ -157,17 +163,172 @@ SB.Transcript = function (container, opts) {
     letterFinalizeTimer = setTimeout(function () {
       letterFinalizeTimer = null;
       finalizeLetterRun();
+      refreshLetterSuggest();
     }, LETTER_JOIN_MS);
+  }
+
+  function nowMs() {
+    return (typeof performance !== "undefined" && performance.now)
+      ? performance.now()
+      : Date.now();
   }
 
   /** Open letter run, or sealed letter-origin word still inside the continue window. */
   function canExtendLetterWord() {
     if (!lastWordEl || lastWordEl.dataset.letterOrigin !== "1") return false;
     if (lastWordEl.dataset.letterRun === "1") return true;
-    var now = (typeof performance !== "undefined" && performance.now)
-      ? performance.now()
-      : Date.now();
-    return now < letterContinueUntil;
+    return nowMs() < letterContinueUntil;
+  }
+
+  /**
+   * Trailing fingerspell pieces: consecutive single-letter words and/or
+   * one letter-origin word at the end — timing-independent coalesce source.
+   */
+  function trailingLetterSpans() {
+    if (!sentence) return [];
+    var words = SB.$$(".word", sentence);
+    var out = [];
+    var i;
+    for (i = words.length - 1; i >= 0; i--) {
+      var w = words[i];
+      var t = wordLetters(w);
+      if (!t) break;
+      /* Split single letters always coalesce — gaps may exceed any timer. */
+      if (/^[A-Za-z]$/.test(t) || w.dataset.letterRun === "1") {
+        out.unshift(w);
+        continue;
+      }
+      /* Sealed multi-letter origin only while continue window is open. */
+      if (
+        w.dataset.letterOrigin === "1" &&
+        /^[A-Za-z]+$/.test(t) &&
+        nowMs() < letterContinueUntil
+      ) {
+        out.unshift(w);
+        break;
+      }
+      break;
+    }
+    return out;
+  }
+
+  function removeLetterSuggest() {
+    if (letterSuggestEl && letterSuggestEl.parentNode) {
+      letterSuggestEl.parentNode.removeChild(letterSuggestEl);
+    }
+    letterSuggestEl = null;
+    if (sentence) {
+      SB.$$(".word.is-letter-piece", sentence).forEach(function (w) {
+        w.classList.remove("is-letter-piece");
+      });
+    }
+  }
+
+  function proposedJoinFromSpans(spans) {
+    return spans
+      .map(function (s) { return wordLetters(s); })
+      .join("")
+      .replace(/\s+/g, "")
+      .toLowerCase();
+  }
+
+  /** Hover chip “(idea?)” after split / open letter runs — click merges. */
+  function refreshLetterSuggest() {
+    if (!sentence) {
+      removeLetterSuggest();
+      return;
+    }
+    var trail = trailingLetterSpans();
+    var proposal = proposedJoinFromSpans(trail);
+    var splitSingles = trail.filter(function (s) {
+      return /^[A-Za-z]$/.test(wordLetters(s));
+    }).length;
+    var openRun = trail.length === 1 && trail[0].dataset.letterRun === "1" &&
+      wordLetters(trail[0]).length >= 2;
+    var needsSuggest = proposal.length >= 2 && (splitSingles >= 2 || openRun);
+
+    if (!needsSuggest) {
+      removeLetterSuggest();
+      return;
+    }
+
+    trail.forEach(function (s) { s.classList.add("is-letter-piece"); });
+
+    if (!letterSuggestEl) {
+      letterSuggestEl = document.createElement("button");
+      letterSuggestEl.type = "button";
+      letterSuggestEl.className = "letter-suggest";
+      letterSuggestEl.addEventListener("click", function (e) {
+        e.preventDefault();
+        e.stopPropagation();
+        applyLetterSuggest();
+      });
+    }
+    letterSuggestEl.textContent = "(" + proposal + "?)";
+    letterSuggestEl.setAttribute(
+      "aria-label",
+      "Join letters into “" + proposal + "”"
+    );
+    letterSuggestEl.title = "Join letters → “" + proposal + "”";
+
+    var anchor = trail[trail.length - 1];
+    var anchorWrap = anchor.closest ? anchor.closest(".word-wrap") : null;
+    var after = anchorWrap || anchor;
+    if (letterSuggestEl.parentNode !== sentence || letterSuggestEl.previousSibling !== after) {
+      if (after.nextSibling) sentence.insertBefore(letterSuggestEl, after.nextSibling);
+      else sentence.appendChild(letterSuggestEl);
+    }
+  }
+
+  function applyLetterSuggest() {
+    var trail = trailingLetterSpans();
+    var proposal = proposedJoinFromSpans(trail);
+    if (!proposal || proposal.length < 2) {
+      removeLetterSuggest();
+      return;
+    }
+    pendingBreak = false;
+    coalesceLetterSpans(trail, "");
+    if (lastWordEl) {
+      lastWordEl.dataset.letterRun = "1";
+      finalizeLetterRun();
+      closeLetterOrigin();
+    }
+    removeLetterSuggest();
+    SB.toast("Joined “" + proposal + "”", "ok");
+    scrollToLatest();
+  }
+
+  /** Merge trailing letter spans into one open run; optional extra letter. */
+  function coalesceLetterSpans(spans, extraLetter) {
+    if (!spans || !spans.length) return null;
+    var keeper = spans[0];
+    var joined = spans.map(function (s) { return wordLetters(s); }).join("");
+    joined = (joined + (extraLetter || "")).replace(/\s+/g, "").toUpperCase();
+    var i;
+    for (i = 1; i < spans.length; i++) {
+      var node = spans[i];
+      var prev = node.previousElementSibling;
+      if (prev && prev.classList && prev.classList.contains("sentence-gap")) prev.remove();
+      var wrap = node.closest ? node.closest(".word-wrap") : null;
+      (wrap || node).remove();
+    }
+    /* Drop a gap immediately before keeper if it became orphaned mid-run */
+    var before = keeper.previousElementSibling;
+    if (before && before.classList && before.classList.contains("sentence-gap")) {
+      var bprev = before.previousElementSibling;
+      if (!bprev || (bprev.classList && bprev.classList.contains("sentence-gap"))) before.remove();
+    }
+    keeper.dataset.text = joined;
+    keeper.dataset.letterRun = "1";
+    keeper.dataset.letterOrigin = "1";
+    keeper.classList.add("is-letter-run", "is-live-word", "is-letter-piece");
+    setWordLabel(keeper, joined, "");
+    var delBtn = keeper.querySelector(".word-del");
+    if (delBtn) delBtn.setAttribute("aria-label", "Remove “" + joined + "”");
+    if (lastWordEl && lastWordEl !== keeper) lastWordEl.classList.remove("is-live-word");
+    lastWordEl = keeper;
+    return keeper;
   }
 
   /** Rewrite visible label while keeping conf / timestamp / delete controls. */
@@ -230,6 +391,7 @@ SB.Transcript = function (container, opts) {
       try { nextFocus.focus(); } catch (e) {}
     }
     SB.toast("Removed word", "info");
+    refreshLetterSuggest();
   }
 
   /**
@@ -252,9 +414,7 @@ SB.Transcript = function (container, opts) {
     lastWordEl.title = "Confidence " +
       (isNaN(conf) ? "—" : SB.confPct(conf)) +
       " · joined letters → “" + joined + "” — hover × to remove";
-    letterContinueUntil = ((typeof performance !== "undefined" && performance.now)
-      ? performance.now()
-      : Date.now()) + LETTER_CONTINUE_MS;
+    letterContinueUntil = nowMs() + LETTER_CONTINUE_MS;
   }
 
   /** Hard close letter-origin so the next letter starts a new word. */
@@ -343,7 +503,7 @@ SB.Transcript = function (container, opts) {
     lastWordEl.dataset.text = joined;
     lastWordEl.dataset.letterRun = "1";
     lastWordEl.dataset.letterOrigin = "1";
-    lastWordEl.classList.add("is-letter-run", "is-live-word");
+    lastWordEl.classList.add("is-letter-run", "is-live-word", "is-letter-piece");
     var prevConf = parseFloat(lastWordEl.dataset.conf);
     if (!isNaN(prevConf) && typeof tok.conf === "number") {
       lastWordEl.dataset.conf = String(Math.min(prevConf, tok.conf));
@@ -367,10 +527,30 @@ SB.Transcript = function (container, opts) {
     /* Fingerspelling: join consecutive single letters into one word. */
     if (isSingleLetter(text)) {
       var letter = text.toUpperCase();
-      /* Don't insert a sentence gap mid fingerspell. */
+      pendingBreak = false;
+      var trail = trailingLetterSpans();
+      /* Timing-independent: coalesce any trailing letter pieces first. */
+      if (trail.length) {
+        coalesceLetterSpans(trail, letter);
+        if (tok && typeof tok.conf === "number") {
+          var prevConf = parseFloat(lastWordEl.dataset.conf);
+          if (!isNaN(prevConf)) {
+            lastWordEl.dataset.conf = String(Math.min(prevConf, tok.conf));
+          } else {
+            lastWordEl.dataset.conf = String(tok.conf);
+          }
+          var confEl = lastWordEl.querySelector(".conf-val");
+          if (confEl) confEl.textContent = SB.confPct(tok.conf);
+        }
+        scheduleLetterFinalize();
+        refreshLetterSuggest();
+        scrollToLatest();
+        if (opts.onToken) opts.onToken(tok);
+        return;
+      }
       if (canExtendLetterWord()) {
-        pendingBreak = false;
         extendLetterWord(tok, letter);
+        refreshLetterSuggest();
         scrollToLatest();
         if (opts.onToken) opts.onToken(tok);
         return;
@@ -380,6 +560,7 @@ SB.Transcript = function (container, opts) {
       closeLetterOrigin();
       appendNewWord(tok, letter, true);
       scheduleLetterFinalize();
+      refreshLetterSuggest();
       scrollToLatest();
       if (opts.onToken) opts.onToken(tok);
       return;
@@ -388,12 +569,16 @@ SB.Transcript = function (container, opts) {
     appendBreakIfNeeded();
     finalizeLetterRun();
     closeLetterOrigin();
+    removeLetterSuggest();
     appendNewWord(tok, text, false);
     scrollToLatest();
     if (opts.onToken) opts.onToken(tok);
   };
 
-  self.finalizeLetters = finalizeLetterRun;
+  self.finalizeLetters = function () {
+    finalizeLetterRun();
+    refreshLetterSuggest();
+  };
 
   /* Keep the newest guess at the bottom of the transcript pane. */
   function scrollToLatest() {
@@ -403,6 +588,7 @@ SB.Transcript = function (container, opts) {
   /* mark a soft pause between phrases — does NOT open a new card */
   self.endUtterance = function () {
     finalizeLetterRun();
+    refreshLetterSuggest();
     if (sentence && sentence.querySelector(".word")) pendingBreak = true;
     if (lastWordEl) lastWordEl.classList.remove("is-live-word");
   };
@@ -414,6 +600,7 @@ SB.Transcript = function (container, opts) {
   self.clear = function () {
     clearLetterTimer();
     letterContinueUntil = 0;
+    letterSuggestEl = null;
     el.innerHTML = SB._TX_EMPTY_HTML;
     stream = null;
     sentence = null;
