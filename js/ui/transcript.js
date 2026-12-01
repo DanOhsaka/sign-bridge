@@ -43,7 +43,11 @@ SB.Transcript = function (container, opts) {
   var lastWordEl = null;
   var startedAt = null;
   var letterFinalizeTimer = null;
-  var LETTER_JOIN_MS = 900; /* pause before W A N T collapses to "want" */
+  /* Fingerspelling is slow — 900ms sealed each letter alone (L→l, E→e…). */
+  var LETTER_JOIN_MS = 2800;
+  /* After a soft seal, still accept more letters into the same word. */
+  var LETTER_CONTINUE_MS = 3200;
+  var letterContinueUntil = 0;
 
   function setWorkspaceStatus(mode, live) {
     var status = document.getElementById("txStatus");
@@ -156,6 +160,16 @@ SB.Transcript = function (container, opts) {
     }, LETTER_JOIN_MS);
   }
 
+  /** Open letter run, or sealed letter-origin word still inside the continue window. */
+  function canExtendLetterWord() {
+    if (!lastWordEl || lastWordEl.dataset.letterOrigin !== "1") return false;
+    if (lastWordEl.dataset.letterRun === "1") return true;
+    var now = (typeof performance !== "undefined" && performance.now)
+      ? performance.now()
+      : Date.now();
+    return now < letterContinueUntil;
+  }
+
   /** Rewrite visible label while keeping conf / timestamp / delete controls. */
   function setWordLabel(span, text, glyph) {
     if (!span) return;
@@ -219,8 +233,8 @@ SB.Transcript = function (container, opts) {
   }
 
   /**
-   * Collapse an open fingerspelling run (W A N T → want).
-   * Called after a short pause, utterance end, or a non-letter token.
+   * Soft-seal an open fingerspelling run (LEAD → lead).
+   * Keeps letterOrigin so a slower next letter can still extend the same word.
    */
   function finalizeLetterRun() {
     clearLetterTimer();
@@ -229,6 +243,7 @@ SB.Transcript = function (container, opts) {
     if (!joined) return;
     lastWordEl.dataset.text = joined;
     lastWordEl.dataset.letterRun = "0";
+    lastWordEl.dataset.letterOrigin = "1";
     lastWordEl.classList.remove("is-letter-run");
     setWordLabel(lastWordEl, joined, "");
     var del = lastWordEl.querySelector(".word-del");
@@ -237,6 +252,17 @@ SB.Transcript = function (container, opts) {
     lastWordEl.title = "Confidence " +
       (isNaN(conf) ? "—" : SB.confPct(conf)) +
       " · joined letters → “" + joined + "” — hover × to remove";
+    letterContinueUntil = ((typeof performance !== "undefined" && performance.now)
+      ? performance.now()
+      : Date.now()) + LETTER_CONTINUE_MS;
+  }
+
+  /** Hard close letter-origin so the next letter starts a new word. */
+  function closeLetterOrigin() {
+    letterContinueUntil = 0;
+    if (lastWordEl && lastWordEl.dataset.letterOrigin === "1") {
+      lastWordEl.dataset.letterOrigin = "0";
+    }
   }
 
   function appendNewWord(tok, text, letterRun) {
@@ -247,7 +273,10 @@ SB.Transcript = function (container, opts) {
     span.dataset.conf = tok.conf;
     span.dataset.text = text;
     span.dataset.ts = String(now.getTime());
-    if (letterRun) span.dataset.letterRun = "1";
+    if (letterRun) {
+      span.dataset.letterRun = "1";
+      span.dataset.letterOrigin = "1";
+    }
     span.title = "Confidence " + SB.confPct(tok.conf) + " · " + SB_formatClock(now) +
       " — hover × to remove";
     span.setAttribute("tabindex", "0");
@@ -308,10 +337,28 @@ SB.Transcript = function (container, opts) {
     return span;
   }
 
+  function extendLetterWord(tok, letter) {
+    var base = String(lastWordEl.dataset.text || "").replace(/\s+/g, "").toUpperCase();
+    var joined = base + letter;
+    lastWordEl.dataset.text = joined;
+    lastWordEl.dataset.letterRun = "1";
+    lastWordEl.dataset.letterOrigin = "1";
+    lastWordEl.classList.add("is-letter-run", "is-live-word");
+    var prevConf = parseFloat(lastWordEl.dataset.conf);
+    if (!isNaN(prevConf) && typeof tok.conf === "number") {
+      lastWordEl.dataset.conf = String(Math.min(prevConf, tok.conf));
+    }
+    setWordLabel(lastWordEl, joined, "");
+    var delBtn = lastWordEl.querySelector(".word-del");
+    if (delBtn) delBtn.setAttribute("aria-label", "Remove “" + joined + "”");
+    var confEl = lastWordEl.querySelector(".conf-val");
+    if (confEl && typeof tok.conf === "number") confEl.textContent = SB.confPct(tok.conf);
+    scheduleLetterFinalize();
+  }
+
   /* one recognised token → one word appended to the growing sentence */
   self.addToken = function (tok) {
     ensureStream(tok);
-    appendBreakIfNeeded();
 
     var raw = (tok && tok.text != null) ? String(tok.text) : "";
     var text = raw.replace(/\s+/g, " ").trim();
@@ -320,25 +367,17 @@ SB.Transcript = function (container, opts) {
     /* Fingerspelling: join consecutive single letters into one word. */
     if (isSingleLetter(text)) {
       var letter = text.toUpperCase();
-      if (lastWordEl && lastWordEl.dataset.letterRun === "1") {
-        var joined = String(lastWordEl.dataset.text || "") + letter;
-        lastWordEl.dataset.text = joined;
-        var prevConf = parseFloat(lastWordEl.dataset.conf);
-        if (!isNaN(prevConf) && typeof tok.conf === "number") {
-          lastWordEl.dataset.conf = String(Math.min(prevConf, tok.conf));
-        }
-        setWordLabel(lastWordEl, joined, "");
-        lastWordEl.classList.add("is-live-word");
-        var delBtn = lastWordEl.querySelector(".word-del");
-        if (delBtn) delBtn.setAttribute("aria-label", "Remove “" + joined + "”");
-        var confEl = lastWordEl.querySelector(".conf-val");
-        if (confEl && typeof tok.conf === "number") confEl.textContent = SB.confPct(tok.conf);
-        scheduleLetterFinalize();
+      /* Don't insert a sentence gap mid fingerspell. */
+      if (canExtendLetterWord()) {
+        pendingBreak = false;
+        extendLetterWord(tok, letter);
         scrollToLatest();
         if (opts.onToken) opts.onToken(tok);
         return;
       }
+      appendBreakIfNeeded();
       finalizeLetterRun();
+      closeLetterOrigin();
       appendNewWord(tok, letter, true);
       scheduleLetterFinalize();
       scrollToLatest();
@@ -346,7 +385,9 @@ SB.Transcript = function (container, opts) {
       return;
     }
 
+    appendBreakIfNeeded();
     finalizeLetterRun();
+    closeLetterOrigin();
     appendNewWord(tok, text, false);
     scrollToLatest();
     if (opts.onToken) opts.onToken(tok);
@@ -372,6 +413,7 @@ SB.Transcript = function (container, opts) {
 
   self.clear = function () {
     clearLetterTimer();
+    letterContinueUntil = 0;
     el.innerHTML = SB._TX_EMPTY_HTML;
     stream = null;
     sentence = null;
