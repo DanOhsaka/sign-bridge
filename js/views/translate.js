@@ -511,7 +511,7 @@ SB.TranslateView = function () {
     ensureLiveRecognizer();
 
     /* Perf HUD never auto-on with Live — only Settings / ?perf=1 / ?debugTrack=1 */
-    var wantHud = !!(SB.settings && SB.settings.perfHud);
+    var wantHud = !!(SB.settings && SB.settings.perfHud === true);
     try {
       wantHud = wantHud || /(?:^|[?&])(?:perf|debugTrack)=1(?:&|$)/.test(location.search || "");
     } catch (e) {}
@@ -528,6 +528,10 @@ SB.TranslateView = function () {
         try { live().stop(); } catch (eStop) {}
         return;
       }
+      /* Re-assert HUD policy after start (stale engines / localStorage). */
+      try {
+        if (live().setShowHud) live().setShowHud(!!wantHud);
+      } catch (eHud) {}
       setStageOverlay(null);
       stage.classList.add("is-cam");
       if (SB.Device && SB.Device.isMobile && SB.$("#cam").videoWidth) {

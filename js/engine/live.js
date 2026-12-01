@@ -102,6 +102,7 @@ SB.LiveEngine = function () {
     var el = document.getElementById("trackHud");
     if (!el) return;
     el.hidden = true;
+    el.classList.remove("is-visible");
     el.textContent = "";
     el.removeAttribute("data-armed");
     el.setAttribute("aria-hidden", "true");
@@ -1450,6 +1451,7 @@ SB.LiveEngine = function () {
     if (!statsTick && el.dataset.armed === "1") return;
     el.dataset.armed = "1";
     el.hidden = false;
+    el.classList.add("is-visible");
     el.setAttribute("aria-hidden", "false");
     el.textContent =
       "Cam " + stats.camFps.toFixed(0) +
