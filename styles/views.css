@@ -110,9 +110,11 @@
   display: none !important;
 }
 
-/* Live tracking latency / FPS HUD — opt-in only (?perf=1 / Settings).
-   Hidden unless .is-visible is set by LiveEngine (never show by default). */
-.track-hud {
+/* Live tracking latency / FPS HUD — URL debug only (?perf=1 / ?debugTrack=1).
+   Never show in normal Live: CSS requires html[data-perf-hud="1"] + .is-visible. */
+.track-hud,
+.track-hud.is-visible,
+.track-hud:not([hidden]) {
   position: absolute;
   left: 10px;
   bottom: 10px;
@@ -131,12 +133,16 @@
   overflow: hidden;
   word-break: break-word;
   display: none !important;
+  visibility: hidden !important;
+  opacity: 0 !important;
 }
 .track-hud[hidden] {
   display: none !important;
 }
-.track-hud.is-visible {
+html[data-perf-hud="1"] .track-hud.is-visible {
   display: block !important;
+  visibility: visible !important;
+  opacity: 1 !important;
 }
 [data-theme="light"] .track-hud {
   color: rgba(20, 28, 44, 0.9);
