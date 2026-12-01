@@ -12,6 +12,7 @@ window.SB = window.SB || {};
 SB.TranslateView = function () {
   var transcript = null;
   var spotlight = null;
+  var lastPrediction = null;
   /* Adaptive confirm: high-confidence static glosses commit faster. */
   var pending = null; /* { text, conf, source, firstMs, lastMs, glyph, alt } */
   var confirmTimer = null;
@@ -201,15 +202,24 @@ SB.TranslateView = function () {
 
         var result = event.detail;
 
-        if (!result || !result.prediction) {
+        if (!result || !result.prediction || result.prediction === "NONE") {
           return;
         }
 
-        considerLiveToken({
+        if (result.prediction === lastPrediction) {
+          return;
+        }
+
+        lastPrediction = result.prediction;
+
+        var token = {
           text: result.prediction,
           conf: result.confidence,
-          source: "lstm",
-        });
+          source: "live"
+        };
+
+        transcript.addToken(token);
+        spotlight.show(token);
 
         console.log(
           "SignBridge transcript candidate:",
@@ -551,7 +561,7 @@ SB.TranslateView = function () {
       if (transcript && transcript.setStatus) transcript.setStatus("Live", true);
       if (transcript && transcript.setLiveHint) {
         transcript.setLiveHint(lstmOn
-          ? "Words stream here from the Keras LSTM when a 30-frame Holistic window is confident."
+          ? "Words stream here from the Keras LSTM when a 15-frame Holistic window is confident."
           : live().hasClassifier()
             ? "Words stream here as one sentence when the model is confident."
             : "Live tracks hands. Transcript words appear when the LSTM is confident.");

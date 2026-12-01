@@ -206,12 +206,14 @@ SB.Transcript = function (container, opts) {
       sentence.appendChild(span);
     }
 
-    updateCurrentSign(tok);
-
-    /* keep the newest word in view */
-    el.scrollTop = el.scrollHeight;
+    scrollToLatest();
     if (opts.onToken) opts.onToken(tok);
   };
+
+  /* Keep the newest guess at the bottom of the transcript pane. */
+  function scrollToLatest() {
+    el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+  }
 
   /* mark a soft pause between phrases — does NOT open a new card */
   self.endUtterance = function () {
