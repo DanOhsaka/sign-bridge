@@ -332,8 +332,9 @@ button { font-family: inherit; }
   background: var(--surface-2);
   font-size: var(--fs-xs);
   font-weight: 700;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  /* Keep "LIVE · SignBridge LSTM" branding (do not force ALL CAPS). */
+  text-transform: none;
   color: var(--text-2);
   backdrop-filter: blur(8px);
 }

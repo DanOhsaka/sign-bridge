@@ -131,7 +131,13 @@ SB.SettingsView = function () {
             var stage = SB.$("#stage");
             if (stage) stage.classList.toggle("is-mirror", !!SB.settings.mirror && stage.classList.contains("is-cam"));
           }
-          if (key === "perfHud" && eng.setShowHud) eng.setShowHud(!!SB.settings.perfHud);
+          if (key === "perfHud") {
+            /* Track HUD is URL-only (?perf=1). Settings cannot show the black strip. */
+            if (eng.setShowHud) eng.setShowHud(false);
+            if (SB.settings.perfHud) {
+              SB.toast("Perf HUD needs ?perf=1 in the URL — Settings alone will not show it.", "info");
+            }
+          }
         }
       } catch (e) {}
     });

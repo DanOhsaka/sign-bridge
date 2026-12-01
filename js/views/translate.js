@@ -411,7 +411,7 @@ SB.TranslateView = function () {
     pill.className = "engine-pill is-" + (err ? "error" : "live");
     SB.$(".pill-text", pill).textContent = err
       ? "Camera unavailable"
-      : ("Live · " + recognizerPillLabel());
+      : "LIVE · SignBridge LSTM";
   }
 
   function setStageOverlay(kind, title, detail) {
@@ -488,7 +488,7 @@ SB.TranslateView = function () {
     setPill("live");
     try {
       var pill = SB.$("#enginePill");
-      if (pill) SB.$(".pill-text", pill).textContent = "Live · camera off";
+      if (pill) SB.$(".pill-text", pill).textContent = "LIVE · Camera off";
     } catch (e4) {}
     refreshCapturePanelVisibility();
     if (SB.resumeThreeFX) SB.resumeThreeFX();
@@ -510,17 +510,13 @@ SB.TranslateView = function () {
     /* Attach recognizer BEFORE camera start so first accepted frames classify. */
     ensureLiveRecognizer();
 
-    /* Perf HUD never auto-on with Live — only Settings / ?perf=1 / ?debugTrack=1 */
-    var wantHud = !!(SB.settings && SB.settings.perfHud === true);
-    try {
-      wantHud = wantHud || /(?:^|[?&])(?:perf|debugTrack)=1(?:&|$)/.test(location.search || "");
-    } catch (e) {}
+    /* Perf HUD: URL ?perf=1 / ?debugTrack=1 only — never Settings / sticky localStorage. */
     SB.Engine.setMode("live", {
       videoEl: SB.$("#cam"),
       canvasEl: SB.$("#overlay"),
       mirror: SB.settings.mirror,
       drawLandmarks: SB.settings.landmarks !== false,
-      showHud: !!wantHud,
+      showHud: false,
     }).then(function () {
       liveStarting = false;
       if (!cameraOn) {
@@ -528,9 +524,13 @@ SB.TranslateView = function () {
         try { live().stop(); } catch (eStop) {}
         return;
       }
-      /* Re-assert HUD policy after start (stale engines / localStorage). */
+      /* Re-assert HUD: URL ?perf=1 / ?debugTrack=1 only (never sticky Settings). */
       try {
-        if (live().setShowHud) live().setShowHud(!!wantHud);
+        var wantDebugHud = false;
+        try {
+          wantDebugHud = /(?:^|[?&])(?:perf|debugTrack)=1(?:&|$)/.test(location.search || "");
+        } catch (eQ) {}
+        if (live().setShowHud) live().setShowHud(!!wantDebugHud);
       } catch (eHud) {}
       setStageOverlay(null);
       stage.classList.add("is-cam");
@@ -542,7 +542,6 @@ SB.TranslateView = function () {
 
       /* Detach bad gloss heuristic; keep any real setClassifier model. */
       ensureLiveRecognizer();
-      var recogLabel = recognizerPillLabel();
 
       /* Always wire Live → Holistic landmarks → SignBridgeLiveTest → /api/predict */
       var lstmOn = false;
@@ -550,7 +549,6 @@ SB.TranslateView = function () {
           typeof window.SignBridgeLiveTest.start === "function") {
         window.SignBridgeLiveTest.start();
         lstmOn = true;
-        recogLabel = recogLabel === "model ready" ? "model + LSTM" : "Holistic · LSTM";
       }
 
       SB.$("#mirrorToggle").classList.toggle("is-on", !!SB.settings.mirror);
@@ -563,28 +561,28 @@ SB.TranslateView = function () {
       refreshCapturePanelVisibility();
       if (st) {
         st.innerHTML = lstmOn
-          ? '<span class="dot"></span>Live recognition on — Holistic + LSTM (<code>signbridge_lstm.keras</code>).'
+          ? '<span class="dot"></span>Live recognition on — SignBridge LSTM (<code>signbridge_lstm.keras</code>).'
           : live().hasClassifier()
             ? '<span class="dot"></span>Live recognition on — trained classifier attached.'
-            : '<span class="dot"></span>Camera ready — landmarks only. Waiting for LSTM recognition.';
+            : '<span class="dot"></span>Camera ready — landmarks only. Waiting for SignBridge LSTM.';
       }
       if (transcript && transcript.setStatus) transcript.setStatus("Live", true);
       if (transcript && transcript.setLiveHint) {
         transcript.setLiveHint(lstmOn
-          ? "Words stream here from the Keras LSTM when a 15-frame Holistic window is confident."
+          ? "Words stream here from SignBridge LSTM when a 15-frame Holistic window is confident."
           : live().hasClassifier()
             ? "Words stream here as one sentence when the model is confident."
-            : "Live tracks hands. Transcript words appear when the LSTM is confident.");
+            : "Live tracks hands. Transcript words appear when SignBridge LSTM is confident.");
       }
 
       SB.toast(lstmOn
-        ? "Live on — Holistic tracking + Keras LSTM"
+        ? "Live on — SignBridge LSTM"
         : live().hasClassifier()
           ? "Live engine on — hand tracking + your classifier"
-          : "Live on — landmarks only. Waiting for LSTM.", "ok");
+          : "Live on — landmarks only. Waiting for SignBridge LSTM.", "ok");
       try {
         var pill = SB.$("#enginePill");
-        if (pill) SB.$(".pill-text", pill).textContent = "Live · " + recogLabel;
+        if (pill) SB.$(".pill-text", pill).textContent = "LIVE · SignBridge LSTM";
       } catch (e2) {}
     }).catch(function (err) {
       liveStarting = false;

@@ -90,12 +90,24 @@ SB.LiveEngine = function () {
     }
   }
 
-  /** Resolve HUD visibility — Live never implies on. */
-  function resolveShowHud(opts) {
-    opts = opts || {};
-    if (opts.showHud != null) return !!opts.showHud;
-    if (queryWantsPerfHud()) return true;
-    return !!(typeof SB !== "undefined" && SB.settings && SB.settings.perfHud);
+  function syncPerfHudDocFlag() {
+    try {
+      if (queryWantsPerfHud()) {
+        document.documentElement.setAttribute("data-perf-hud", "1");
+      } else {
+        document.documentElement.removeAttribute("data-perf-hud");
+      }
+    } catch (e) {}
+  }
+
+  /**
+   * Resolve HUD visibility — hard opt-in via URL only.
+   * Settings / showHud opts cannot surface the black strip in normal Live use
+   * (sticky localStorage perfHud was leaving Cam/Infer/E2E visible).
+   */
+  function resolveShowHud(/* opts */) {
+    syncPerfHudDocFlag();
+    return queryWantsPerfHud();
   }
 
   function hideTrackHudEl() {
@@ -108,7 +120,9 @@ SB.LiveEngine = function () {
     el.setAttribute("aria-hidden", "true");
   }
 
-  showHud = resolveShowHud({});
+  showHud = false;
+  syncPerfHudDocFlag();
+  hideTrackHudEl();
 
   /* Latest measured hands (recognition) + UI hands (filtered/predicted) */
   var rawHands = { left: null, right: null, tMs: 0, mediaMs: 0 };
@@ -704,7 +718,8 @@ SB.LiveEngine = function () {
   };
 
   self.setShowHud = function (on) {
-    showHud = !!on;
+    /* Ignore Settings-driven on; only ?perf=1 / ?debugTrack=1 can show the strip. */
+    showHud = !!on && queryWantsPerfHud();
     if (!showHud) hideTrackHudEl();
   };
 
@@ -749,9 +764,12 @@ SB.LiveEngine = function () {
     overlayCtx = null;
     mirror = opts.mirror !== false;
     drawLandmarksEnabled = opts.drawLandmarks !== false;
-    /* Re-resolve every start — Live alone never turns the HUD on. */
+    /* Re-resolve every start — URL debug flags only; always hide otherwise. */
     showHud = resolveShowHud(opts);
-    if (!showHud) hideTrackHudEl();
+    hideTrackHudEl();
+    if (!showHud) {
+      /* leave hidden */
+    }
 
     if (!videoEl || !canvasEl) {
 
