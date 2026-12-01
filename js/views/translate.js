@@ -21,6 +21,9 @@ SB.TranslateView = function () {
   var poseChangeNeeded = false; /* after commit, require a different held gloss */
   var cameraOn = true; /* Camera chip — off stops tracks; on restarts Live */
   var liveStarting = false;
+  /* Holistic often flickers hands=0 between letters — don't seal immediately. */
+  var handsLeaveSealTimer = null;
+  var HANDS_LEAVE_SEAL_MS = 750;
 
   function live() { return SB.Engine.getLiveEngine(); }
 
@@ -244,6 +247,10 @@ SB.TranslateView = function () {
         return;
       }
       if (count > 0) {
+        if (handsLeaveSealTimer != null) {
+          clearTimeout(handsLeaveSealTimer);
+          handsLeaveSealTimer = null;
+        }
         st.classList.add("is-hands");
         var overlayOn = SB.settings.landmarks !== false;
         st.innerHTML = '<span class="dot"></span>Hand detected — ' +
@@ -259,10 +266,14 @@ SB.TranslateView = function () {
         /* Hand left → allow the same gloss again on next raise */
         clearGlossLock();
         clearPending();
-        /* Seal any open fingerspelling run (W A N T → want). */
-        try {
-          if (transcript && transcript.finalizeLetters) transcript.finalizeLetters();
-        } catch (eFin) {}
+        /* Debounce seal — brief tracking drops must not split L E A D. */
+        if (handsLeaveSealTimer != null) clearTimeout(handsLeaveSealTimer);
+        handsLeaveSealTimer = setTimeout(function () {
+          handsLeaveSealTimer = null;
+          try {
+            if (transcript && transcript.finalizeLetters) transcript.finalizeLetters();
+          } catch (eFin) {}
+        }, HANDS_LEAVE_SEAL_MS);
         if (SB.HandshapeClassifier && SB.HandshapeClassifier.reset) {
           try { SB.HandshapeClassifier.reset(); } catch (e) {}
         }
