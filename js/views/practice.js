@@ -464,7 +464,7 @@ SB.PracticeView = function () {
       canvasEl: SB.$("#overlay"),
       mirror: SB.settings.mirror,
       drawLandmarks: SB.settings.landmarks !== false,
-      showHud: !!(SB.settings && SB.settings.perfHud),
+      showHud: !!(SB.settings && SB.settings.perfHud === true),
     }).then(function () {
       liveStarting = false;
       if (!cameraOn || state.tab !== "assess") {

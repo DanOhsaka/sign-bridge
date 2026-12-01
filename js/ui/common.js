@@ -57,6 +57,8 @@ SB.store = {
 };
 
 SB.settings = Object.assign({}, SB.DEFAULTS, SB.store.get("settings", {}));
+/* Perf HUD is opt-in only — coerce sticky non-boolean / accidental truthy values. */
+SB.settings.perfHud = SB.settings.perfHud === true;
 SB.saveSettings = function () { SB.store.set("settings", SB.settings); };
 
 /* ---------- Theme ---------- */

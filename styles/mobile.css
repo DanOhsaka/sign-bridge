@@ -69,5 +69,6 @@ body { padding: env(safe-area-inset-top) 0 calc(68px + env(safe-area-inset-botto
   opacity: 0; transform: translateY(6px); transition: opacity .2s ease, transform .2s ease; }
 .stage-captions.is-on { opacity: 1; transform: none; }
 
-/* tracking HUD (?perf=1): top-left on phones, clear of the captions */
+/* tracking HUD (?perf=1 / .is-visible only): top-left on phones, clear of captions */
 .track-hud { bottom: auto; top: 10px; }
+.track-hud:not(.is-visible) { display: none !important; }
