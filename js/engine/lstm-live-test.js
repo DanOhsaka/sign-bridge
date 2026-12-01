@@ -9,8 +9,8 @@
         API_URLS.push("http://127.0.0.1:3000/api/predict");
     }
     let apiIdx = 0;
-    const SEQUENCE_LENGTH = 60;
-    // Classify the latest 30 frames again after this many new detections.
+    const SEQUENCE_LENGTH = 15;
+    // Classify the latest window again after this many new detections.
     const STRIDE = 8;
     // One agreeing window is not enough; the next stride must match
     // before the transcript changes.
