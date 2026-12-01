@@ -12,6 +12,7 @@ window.SB = window.SB || {};
 SB.TranslateView = function () {
   var transcript = null;
   var spotlight = null;
+  var lastPrediction = null;
   /* Adaptive confirm: high-confidence static glosses commit faster. */
   var pending = null; /* { text, conf, source, firstMs, lastMs, glyph, alt } */
   var confirmTimer = null;
@@ -41,7 +42,7 @@ SB.TranslateView = function () {
   }
 
   /**
-   * Live recognition: Pose Lite + Hand Landmarker + Python LSTM (/api/predict → :9001).
+   * Live recognition: Holistic + Python LSTM (/api/predict → :9001).
    * Detach the experimental landmark→Hello/Yes gloss heuristic (wrong signs).
    * No-spam lock below still applies when LSTM tokens arrive.
    */
@@ -202,15 +203,24 @@ SB.TranslateView = function () {
 
         var result = event.detail;
 
-        if (!result || !result.prediction) {
+        if (!result || !result.prediction || result.prediction === "NONE") {
           return;
         }
 
-        considerLiveToken({
+        if (result.prediction === lastPrediction) {
+          return;
+        }
+
+        lastPrediction = result.prediction;
+
+        var token = {
           text: result.prediction,
           conf: result.confidence,
-          source: "lstm",
-        });
+          source: "live"
+        };
+
+        transcript.addToken(token);
+        spotlight.show(token);
 
         console.log(
           "SignBridge transcript candidate:",
@@ -240,7 +250,7 @@ SB.TranslateView = function () {
           (live().hasClassifier()
             ? "recognizing…"
             : (overlayOn
-              ? "landmark overlay on — waiting for pose + LSTM recognition."
+              ? "landmark overlay on — waiting for Holistic + LSTM recognition."
               : "tracking, but overlay is off — turn on Landmarks to see the skeleton."));
 
       } else {
@@ -530,13 +540,13 @@ SB.TranslateView = function () {
       ensureLiveRecognizer();
       var recogLabel = recognizerPillLabel();
 
-      /* Always wire Live → pose + hand landmarks → SignBridgeLiveTest → /api/predict */
+      /* Always wire Live → Holistic landmarks → SignBridgeLiveTest → /api/predict */
       var lstmOn = false;
       if (window.SignBridgeLiveTest &&
           typeof window.SignBridgeLiveTest.start === "function") {
         window.SignBridgeLiveTest.start();
         lstmOn = true;
-        recogLabel = recogLabel === "model ready" ? "model + LSTM" : "Pose · LSTM";
+        recogLabel = recogLabel === "model ready" ? "model + LSTM" : "Holistic · LSTM";
       }
 
       SB.$("#mirrorToggle").classList.toggle("is-on", !!SB.settings.mirror);
@@ -549,7 +559,7 @@ SB.TranslateView = function () {
       refreshCapturePanelVisibility();
       if (st) {
         st.innerHTML = lstmOn
-          ? '<span class="dot"></span>Live recognition on — Pose + LSTM (<code>signbridge_lstm.keras</code>).'
+          ? '<span class="dot"></span>Live recognition on — Holistic + LSTM (<code>signbridge_lstm.keras</code>).'
           : live().hasClassifier()
             ? '<span class="dot"></span>Live recognition on — trained classifier attached.'
             : '<span class="dot"></span>Camera ready — landmarks only. Waiting for LSTM recognition.';
@@ -557,14 +567,14 @@ SB.TranslateView = function () {
       if (transcript && transcript.setStatus) transcript.setStatus("Live", true);
       if (transcript && transcript.setLiveHint) {
         transcript.setLiveHint(lstmOn
-          ? "Words stream here from the Keras LSTM when a 15-frame pose window is confident."
+          ? "Words stream here from the Keras LSTM when a 15-frame Holistic window is confident."
           : live().hasClassifier()
             ? "Words stream here as one sentence when the model is confident."
             : "Live tracks hands. Transcript words appear when the LSTM is confident.");
       }
 
       SB.toast(lstmOn
-        ? "Live on — pose tracking + Keras LSTM"
+        ? "Live on — Holistic tracking + Keras LSTM"
         : live().hasClassifier()
           ? "Live engine on — hand tracking + your classifier"
           : "Live on — landmarks only. Waiting for LSTM.", "ok");

@@ -1,14 +1,9 @@
 (function () {
     "use strict";
 
-    // Same-origin /api/predict first: it works from phones, Vercel and serve.py.
-    // On localhost only, fall back to the Node server on :3000 (a static
-    // server with no /api route answers 404/405 and we switch once, sticky).
-    const API_URLS = ["/api/predict"];
-    if (/^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname)) {
-        API_URLS.push("http://127.0.0.1:3000/api/predict");
-    }
-    let apiIdx = 0;
+    // Same-origin proxy. The server forwards to the Python model.
+    const API_URL = "/api/predict";
+    // signbridge_lstm.keras scores 15 real detection frames.
     const SEQUENCE_LENGTH = 15;
     // Classify the latest window again after this many new detections.
     const STRIDE = 8;
@@ -95,7 +90,9 @@
     }
 
     function commitPrediction(result) {
-    if (!result || !result.prediction) {
+    if (!result || !result.prediction || result.prediction === "NONE") {
+        pendingLabel = null;
+        pendingCount = 0;
         return;
     }
 
@@ -129,7 +126,7 @@
     async function sendPrediction(sequence, requestSession) {
 
         try {
-            const response = await fetch(API_URLS[apiIdx], {
+            const response = await fetch(API_URL, {
                 method: "POST",
                 headers: {
                     "Content-Type": "application/json"
@@ -140,11 +137,6 @@
             });
 
             if (!response.ok) {
-                if ((response.status === 404 || response.status === 405) &&
-                    apiIdx < API_URLS.length - 1) {
-                    apiIdx++;
-                    console.warn("No /api/predict on this origin; trying", API_URLS[apiIdx]);
-                }
                 const errorText = await response.text();
 
                 throw new Error(
@@ -163,9 +155,6 @@
             commitPrediction(result);
 
         } catch (error) {
-            if (error instanceof TypeError && apiIdx < API_URLS.length - 1) {
-                apiIdx++;   // network error on the first URL: try the next one
-            }
             if (active && requestSession === session) {
                 console.error("Live prediction failed:", error);
             }
@@ -230,7 +219,7 @@
             return;
         }
 
-        /* Always keep the latest window — do not stall collection while HTTP is in flight. */
+        /* Keep the latest 15 real detections. Do not invent frames. */
         frames.push(frame);
         frameTimes.push(performance.now());
         if (frames.length > SEQUENCE_LENGTH) {

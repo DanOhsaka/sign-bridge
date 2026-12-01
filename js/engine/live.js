@@ -8,13 +8,11 @@
            ▼ (adaptive downscale ≤560/480/360)
      Inference canvas (overlay stays full-res)
            │
-           ▼ requestVideoFrameCallback + busy gate + watchdog
-     Pose Lite + Hand Landmarker in Web Worker (Translate page / LSTM;
-     Hand Landmarker alone on Practice, or ?pose=0;
-     pose is always on while training records — LSTM needs it)
+           ▼ requestVideoFrameCallback + busy gate
+     Pose Landmarker Lite + Hand Landmarker in a Web Worker
            │
            ├── left/right hand landmarks ──► UI (always) + classify (½)
-           ├── pose (pose mode only) ──► LSTM (½ rate)
+           ├── pose (Holistic only) ──► LSTM (½ rate)
            │
            └── adaptive One Euro + age-based prediction
                               └── requestAnimationFrame overlay
@@ -46,8 +44,8 @@ SB.LiveEngine = function () {
   var stream = null;
   var preferGpu = true;
   var forceCpu = false;
-  var queryPose = null;     /* ?pose=1 → true, ?pose=0 → false, absent → null */
-  var modelKind = "hands"; /* "hands" | "pose" (Pose Lite + Hand Landmarker) */
+  var forceHolistic = false;
+  var modelKind = "hands"; /* "hands" | "holistic" */
   var heavyFrame = 0;      /* odd frames skip classify/LSTM */
   var showDebugTrack = false;
 
@@ -77,14 +75,11 @@ SB.LiveEngine = function () {
     var q = (typeof location !== "undefined" && location.search) || "";
     showDebugTrack = /(?:^|[?&])debugTrack=1(?:&|$)/.test(q);
     forceCpu = /(?:^|[?&])forceCpu=1(?:&|$)/.test(q);
-    /* The LSTM needs pose + hands, so the Translate page runs Pose Lite +
-       Hand Landmarker. Other pages (Practice letter drills) only need hands
-       and use the faster hand-only model. Override with ?pose=1 / ?pose=0
-       (legacy ?holistic=0/1 is treated the same). */
-    if (/(?:^|[?&])(?:pose|holistic)=0(?:&|$)/.test(q)) queryPose = false;
-    else if (/(?:^|[?&])(?:pose|holistic)=1(?:&|$)/.test(q)) queryPose = true;
+    /* Live defaults to Holistic so LSTM (/api/predict) gets pose+hands.
+       Opt out with ?holistic=0; keep ?holistic=1 as an explicit force-on. */
+    forceHolistic = !/(?:^|[?&])holistic=0(?:&|$)/.test(q);
   } catch (e) {}
-  modelKind = desiredModel();
+  modelKind = forceHolistic ? "holistic" : "hands";
 
   function queryWantsPerfHud() {
     try {
@@ -118,21 +113,17 @@ SB.LiveEngine = function () {
   var rawHands = { left: null, right: null, tMs: 0, mediaMs: 0 };
   var uiHands = { left: null, right: null };
   var prevRaw = { left: null, right: null, tMs: 0 };
-  var debugRawHands = { left: null, right: null }; /* ungated, for debug draw */
-  /* Double-buffered clones so slots never alias shared buffers. */
-  var leftCloneA = [];
-  var leftCloneB = [];
-  var rightCloneA = [];
-  var rightCloneB = [];
-  var leftCloneFlip = false;
-  var rightCloneFlip = false;
 
-  /* Pass 8: minimum lag — tip glue near pass-2, palm still filtered. */
-  var FILTER_OPTS = {
-    minCutoff: 2.6, beta: 1.55, tipMinCutoff: 3.6, tipBeta: 2.55, dCutoff: 1.15,
-  };
-  var leftSlot = new SB.HandTrackSlot("L", FILTER_OPTS);
-  var rightSlot = new SB.HandTrackSlot("R", FILTER_OPTS);
+  var leftFilter = new SB.HandLandmarkFilter({ minCutoff: 1.4, beta: 0.6 });
+  var rightFilter = new SB.HandLandmarkFilter({ minCutoff: 1.4, beta: 0.6 });
+  /* One missed detect should not erase the skeleton. */
+  var HAND_HOLD_MS = 250;
+  var leftHoldUntil = 0;
+  var rightHoldUntil = 0;
+  var leftUiBuf = [];
+  var rightUiBuf = [];
+  var leftPredBuf = [];
+  var rightPredBuf = [];
   var drawPtsBuf = [];
 
   /* Latency compensation — aggressive lead, hard clamp (no spaghetti). */
@@ -264,24 +255,25 @@ SB.LiveEngine = function () {
   }
 
   // ----------------------------------------------------------
-  // Load HandLandmarker (default) — prefer Web Worker
+  // Load pose + hand landmarkers — prefer Web Worker, fall back to main
   // ----------------------------------------------------------
 
   function desiredModel() {
-    if (queryPose === true) return "pose";
-    if (queryPose === false) return "hands";
+    if (forceHolistic) return "holistic";
+    try {
+      if (/(?:^|[?&])holistic=0(?:&|$)/.test(
+            (typeof location !== "undefined" && location.search) || "")) {
+        return "hands";
+      }
+    } catch (e0) {}
     try {
       if (SB.DataCapture && typeof SB.DataCapture.isRecording === "function" &&
           SB.DataCapture.isRecording()) {
-        return "pose";
+        return "holistic";
       }
     } catch (e) {}
-    /* Translate page: pose + hands for the LSTM. Everything else: hands only. */
-    try {
-      var view = document.body && document.body.getAttribute("data-view");
-      if (view === "translate") return "pose";
-    } catch (e2) {}
-    return "hands";
+    /* Default Live path: Holistic for LSTM phrase recognition */
+    return "holistic";
   }
 
   function applyInferCap() {
@@ -290,10 +282,7 @@ SB.LiveEngine = function () {
   }
 
   function loadLandmarker() {
-    modelKind = desiredModel();
-    console.log("Loading MediaPipe " + (modelKind === "pose" ? "Pose Lite + Hand" : "Hand") + " Landmarker…");
-    preferGpu = !forceCpu;
-    applyInferCap();
+    console.log("Loading MediaPipe pose and hand landmarkers…");
     return initWorker()
       .catch(function (err) {
         console.warn(
@@ -317,7 +306,7 @@ SB.LiveEngine = function () {
     return new Promise(function (resolve, reject) {
       try {
         /* Classic worker: MediaPipe WASM uses importScripts (blocked in module workers). */
-        worker = new Worker(((window.SB && SB.root) || "") + "js/engine/handWorker.js?v=20261117pose");
+        worker = new Worker("js/engine/handWorker.js?v=20261119skel");
       } catch (err) {
         reject(err);
         return;
@@ -352,7 +341,7 @@ SB.LiveEngine = function () {
           if (msg.info && msg.info.fallback) {
             console.warn("GPU delegate failed, using CPU:", msg.info.fallback);
           }
-          console.log("MediaPipe ready (" + stats.backend + ").");
+          console.log("MediaPipe pose + hand ready (" + stats.backend + ").");
           resolve();
           return;
         }
@@ -529,100 +518,102 @@ SB.LiveEngine = function () {
     }
   }
 
+  function handName(entry) {
+    var top = entry && entry[0];
+    if (!top) return "";
+    return top.categoryName || top.displayName || "";
+  }
+
+  function splitHands(handResults) {
+    var left = null;
+    var right = null;
+    var landmarks = (handResults && handResults.landmarks) || [];
+    var handed = (handResults && handResults.handedness) || [];
+    var i;
+    for (i = 0; i < landmarks.length; i++) {
+      var name = handName(handed[i]);
+      if (name === "Right") {
+        if (!right) right = landmarks[i];
+      } else if (name === "Left") {
+        if (!left) left = landmarks[i];
+      }
+    }
+    return {
+      left: left ? [left] : [],
+      right: right ? [right] : [],
+    };
+  }
+
   function initMainThreadLandmarker() {
     return import(
       "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.18/+esm"
     ).then(async function (visionModule) {
       var FilesetResolver = visionModule.FilesetResolver;
-      var HandLandmarker = visionModule.HandLandmarker;
       var PoseLandmarker = visionModule.PoseLandmarker;
+      var HandLandmarker = visionModule.HandLandmarker;
 
       var vision = await FilesetResolver.forVisionTasks(
         "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.18/wasm"
       );
 
-      var wantPose = modelKind === "pose";
       var poseModel =
         "https://storage.googleapis.com/mediapipe-models/" +
-        "pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task";
+        "pose_landmarker/pose_landmarker_lite/float16/1/" +
+        "pose_landmarker_lite.task";
       var handModel =
         "https://storage.googleapis.com/mediapipe-models/" +
-        "hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task";
+        "hand_landmarker/hand_landmarker/float16/1/" +
+        "hand_landmarker.task";
 
       async function createPair(delegate) {
-        /* Pose mode (LSTM): thresholds the training frames used.
-           Hands mode (letter drills): the stricter fast-tracking set. */
-        var pose = null;
-        if (wantPose) {
-          pose = await PoseLandmarker.createFromOptions(vision, {
-            baseOptions: { modelAssetPath: poseModel, delegate: delegate },
-            runningMode: "VIDEO",
-            numPoses: 1,
-            minPoseDetectionConfidence: 0.4,
-            minPosePresenceConfidence: 0.4,
-            minTrackingConfidence: 0.4,
-          });
-        }
+        var pose = await PoseLandmarker.createFromOptions(vision, {
+          baseOptions: { modelAssetPath: poseModel, delegate: delegate },
+          runningMode: "VIDEO",
+          numPoses: 1,
+          minPoseDetectionConfidence: 0.4,
+          minPosePresenceConfidence: 0.4,
+          minTrackingConfidence: 0.4,
+        });
         var hands = await HandLandmarker.createFromOptions(vision, {
           baseOptions: { modelAssetPath: handModel, delegate: delegate },
           runningMode: "VIDEO",
           numHands: 2,
-          minHandDetectionConfidence: wantPose ? 0.3 : 0.55,
-          minHandPresenceConfidence: wantPose ? 0.3 : 0.5,
-          minTrackingConfidence: wantPose ? 0.3 : 0.4,
+          minHandDetectionConfidence: 0.60,
+          minHandPresenceConfidence: 0.60,
+          minTrackingConfidence: 0.55,
         });
         return { pose: pose, hands: hands };
       }
 
-      var delegate = forceCpu ? "CPU" : "GPU";
       var pair;
       try {
-        pair = await createPair(delegate);
-        preferGpu = delegate === "GPU";
-        stats.backend = "main/" + delegate + "/" + modelKind;
+        pair = await createPair("GPU");
+        stats.backend = "main/GPU";
       } catch (gpuErr) {
         console.warn("GPU delegate failed, falling back to CPU:", gpuErr);
         pair = await createPair("CPU");
-        preferGpu = false;
-        stats.backend = "main/CPU/" + modelKind;
+        stats.backend = "main/CPU";
       }
 
-      /* Pose mode returns the left / right / pose shape normalizeMainResults()
-         expects; hands mode returns the raw HandLandmarker result. */
       landmarker = {
         detectForVideo: function (image, timestamp) {
-          if (!pair.pose) return pair.hands.detectForVideo(image, timestamp);
           var pose = pair.pose.detectForVideo(image, timestamp);
           var hands = pair.hands.detectForVideo(image, timestamp);
-          var left = null;
-          var right = null;
-          var lms = hands.landmarks || [];
-          var handed = hands.handedness || hands.handednesses || [];
-          for (var i = 0; i < lms.length; i++) {
-            var top = handed[i] && handed[i][0];
-            var name = top ? (top.categoryName || top.displayName || "") : "";
-            if (name === "Right" && !right) right = lms[i];
-            else if (name === "Left" && !left) left = lms[i];
-          }
+          var split = splitHands(hands);
           return {
-            leftHandLandmarks: left ? [left] : [],
-            rightHandLandmarks: right ? [right] : [],
+            leftHandLandmarks: split.left,
+            rightHandLandmarks: split.right,
             poseLandmarks: pose.landmarks || [],
           };
         },
-        close: function () {
-          try { if (pair.pose) pair.pose.close(); } catch (e) {}
-          try { pair.hands.close(); } catch (e) {}
-        },
       };
-      applyInferCap();
-      stats.model = modelKind;
-      console.log("MediaPipe ready (" + stats.backend + ").");
+
+      console.log("MediaPipe pose + hand ready (" + stats.backend + ").");
     });
   }
 
   function normalizeMainResults(results) {
-    if (modelKind === "pose") {
+    if (modelKind === "holistic") {
       var detsH = SB.detectionsFromGroups(
         results.leftHandLandmarks,
         results.rightHandLandmarks
@@ -811,9 +802,7 @@ SB.LiveEngine = function () {
         lastStatsTick = performance.now();
         startInferenceLoop();
         startRenderLoop();
-        console.log(
-          "Live engine started (" + modelKind + ", latest-frame, decoupled draw)."
-        );
+        console.log("Live engine started (pose lite + hand landmarker).");
         return self;
       })
       .catch(function (err) {
@@ -854,12 +843,10 @@ SB.LiveEngine = function () {
     uiHands.left = uiHands.right = null;
     prevRaw.left = prevRaw.right = null;
     prevRaw.tMs = 0;
-    debugRawHands.left = debugRawHands.right = null;
-    leftSlot.reset();
-    rightSlot.reset();
-    lastAcceptedDetectId = 0;
-    pendingKick = null;
-    pendingKickCount = 0;
+    leftFilter.reset();
+    rightFilter.reset();
+    leftHoldUntil = 0;
+    rightHoldUntil = 0;
     stats.dropped = 0;
     stats.timeouts = 0;
     stats.stale = 0;
@@ -1116,96 +1103,30 @@ SB.LiveEngine = function () {
   // ----------------------------------------------------------
 
   function ingestResults(results, wallMs, mediaMs) {
-    leftCloneFlip = !leftCloneFlip;
-    rightCloneFlip = !rightCloneFlip;
+    /* Left and right were assigned by the detector before this point.
+       The LSTM training frames use these same two arrays. */
+    var left = firstGroup(results.leftHandLandmarks);
+    var right = firstGroup(results.rightHandLandmarks);
 
-    var detections = results.detections;
-    if (!detections || !detections.length) {
-      detections = SB.detectionsFromGroups(
-        results.leftHandLandmarks,
-        results.rightHandLandmarks
-      );
-    }
-
-    /* Clone landmark arrays into flip buffers so slots own stable copies */
-    var cloned = [];
-    for (var di = 0; di < detections.length; di++) {
-      var src = detections[di].landmarks;
-      if (!src || !src.length) continue;
-      var buf = (cloned.length & 1)
-        ? (rightCloneFlip ? rightCloneA : rightCloneB)
-        : (leftCloneFlip ? leftCloneA : leftCloneB);
-      /* Use unique buffers per detection index */
-      if (di === 0) buf = leftCloneFlip ? leftCloneA : leftCloneB;
-      else buf = rightCloneFlip ? rightCloneA : rightCloneB;
-      cloned.push({
-        landmarks: cloneLandmarks(src, buf),
-        label: detections[di].label || "",
-        score: detections[di].score || 0.5,
-      });
-    }
-
-    var assigned = SB.assignHandDetections(cloned, leftSlot, rightSlot);
-    if (assigned.swapsBlocked) stats.swapsBlocked += assigned.swapsBlocked;
-
-    debugRawHands.left = assigned.left;
-    debugRawHands.right = assigned.right;
-
-    var leftUp = leftSlot.update(assigned.left, wallMs);
-    var rightUp = rightSlot.update(assigned.right, wallMs);
-
-    if (leftSlot.debug.gated) stats.gated++;
-    if (rightSlot.debug.gated) stats.gated++;
-    if (leftUp.reacquired || rightUp.reacquired) stats.jumps++;
-    if (leftUp.held) stats.holds++;
-    if (rightUp.held) stats.holds++;
-    if (leftUp.reacquired) stats.reacquires++;
-    if (rightUp.reacquired) stats.reacquires++;
-    stats.losses = leftSlot.lossCount + rightSlot.lossCount;
-    stats.handL = leftSlot.status;
-    stats.handR = rightSlot.status;
-    stats.ageL = leftSlot.lastTMs ? leftSlot.landmarkAgeMs(wallMs) : 0;
-    stats.ageR = rightSlot.lastTMs ? rightSlot.landmarkAgeMs(wallMs) : 0;
-    stats.clearWhy =
-      leftSlot.clearReason || rightSlot.clearReason ||
-      (leftUp.clearReason || "") || (rightUp.clearReason || "") ||
-      stats.clearWhy;
-
-    prevRaw.left = leftSlot.prevRaw;
-    prevRaw.right = rightSlot.prevRaw;
+    prevRaw.left = rawHands.left;
+    prevRaw.right = rawHands.right;
     prevRaw.tMs = rawHands.tMs;
 
-    /* Accepted = live raw; brief TEMPORARILY_LOST hold keeps last raw for draw
-       but never feeds prediction velocity (prev stays frozen). */
-    rawHands.left = leftUp.accepted
-      ? leftSlot.lastRaw
-      : (leftUp.held ? leftSlot.lastRaw : null);
-    rawHands.right = rightUp.accepted
-      ? rightSlot.lastRaw
-      : (rightUp.held ? rightSlot.lastRaw : null);
+    rawHands.left = left;
+    rawHands.right = right;
     rawHands.tMs = wallMs;
     rawHands.mediaMs = mediaMs;
 
-    uiHands.left = leftUp.ui;
-    uiHands.right = rightUp.ui;
-
+    updateUiFromRaw(wallMs);
     var handCount = (uiHands.left ? 1 : 0) + (uiHands.right ? 1 : 0);
     stats.hands = handCount;
     if (SB.Engine && SB.Engine._hands) SB.Engine._hands(handCount);
 
-    heavyFrame++;
-    var runHeavy = (heavyFrame & 1) === 0;
-
-    /* Classify on accepted OR brief hold — landmarks are already gated.
-       Mirror display: flip x so handshapes match what the signer sees. */
-    if (runHeavy && classifier) {
-      var classifierHand =
-        ((leftUp.accepted || leftUp.held) && leftSlot.lastRaw) ||
-        ((rightUp.accepted || rightUp.held) && rightSlot.lastRaw) ||
-        null;
+    /* Recognition uses measured landmarks only — never predicted UI coords */
+    if (classifier) {
+      var classifierHand = right || left;
       if (classifierHand) {
-        var handForCls = classifierHand;
-        if (mirror) handForCls = mirrorLandmarksX(classifierHand);
+        var handForCls = mirror ? mirrorLandmarksX(classifierHand) : classifierHand;
         var features = landmarkVector(handForCls);
         var token = null;
         try { token = classifier(features); } catch (err) {
@@ -1223,55 +1144,31 @@ SB.LiveEngine = function () {
       }
     }
 
-    if (!runHeavy) return;
-
-    /* Hands mode has no pose — skip LSTM entirely (needs shoulders).
-       Training only while actively recording. */
-    var recording = false;
-    try {
-      if (SB.DataCapture && typeof SB.DataCapture.isRecording === "function") {
-        recording = !!SB.DataCapture.isRecording();
+    // Forward every detected frame to training and LSTM consumers,
+    // independently of the optional single-hand classifier.
+    if (window.TrainingRecorder &&
+        typeof window.TrainingRecorder.processFrame === "function") {
+      try {
+        window.TrainingRecorder.processFrame(results, left, right);
+      } catch (err) {
+        console.error("Training recorder error:", err);
       }
-      if (!recording && window.TrainingRecorder &&
-          typeof window.TrainingRecorder.status === "function") {
-        var stRec = window.TrainingRecorder.status();
-        recording = !!(stRec && stRec.recording);
-      }
-    } catch (e) {}
-    var wantLstm = modelKind === "pose" &&
-      window.SignBridgeLiveTest &&
-      typeof window.SignBridgeLiveTest.processFrame === "function" &&
-      window.SignBridgeLiveTest.status &&
-      window.SignBridgeLiveTest.status().active;
-    if (!recording && !wantLstm) return;
+    }
 
-    var snapLeft = leftUp.accepted ? leftSlot.lastRaw : null;
-    var snapRight = rightUp.accepted ? rightSlot.lastRaw : null;
-    if (!snapLeft && !snapRight && !wantLstm) return;
-
-    var snapResults = {
-      leftHandLandmarks: snapLeft ? [snapLeft] : [],
-      rightHandLandmarks: snapRight ? [snapRight] : [],
-      poseLandmarks: results.poseLandmarks || [],
-    };
-    queueMicrotask(function () {
-      if (recording && window.TrainingRecorder &&
-          typeof window.TrainingRecorder.processFrame === "function") {
-        try {
-          window.TrainingRecorder.processFrame(snapResults, snapLeft, snapRight);
-        } catch (err) {
-          console.error("Training recorder error:", err);
-        }
+    if (window.SignBridgeLiveTest &&
+        typeof window.SignBridgeLiveTest.processFrame === "function") {
+      try {
+        window.SignBridgeLiveTest.processFrame(results, left, right);
+      } catch (err) {
+        console.error("LSTM live test error:", err);
       }
+    }
+  }
 
-      if (wantLstm) {
-        try {
-          window.SignBridgeLiveTest.processFrame(snapResults, snapLeft, snapRight);
-        } catch (err) {
-          console.error("LSTM live test error:", err);
-        }
-      }
-    });
+  /* Holistic returns each hand as an array of detections; take the first. */
+  function firstGroup(list) {
+    if (!list || !list.length || !list[0] || !list[0].length) return null;
+    return cloneLandmarks(list[0]);
   }
 
   function cloneLandmarks(src, buf) {
@@ -1284,6 +1181,26 @@ SB.LiveEngine = function () {
     }
     out.length = src.length;
     return out;
+  }
+
+  function updateUiFromRaw(wallMs) {
+    var tSec = wallMs / 1000;
+    if (rawHands.left) {
+      leftHoldUntil = wallMs + HAND_HOLD_MS;
+      uiHands.left = leftFilter.apply(tSec, rawHands.left, leftUiBuf);
+    } else if (!(uiHands.left && wallMs < leftHoldUntil)) {
+      leftFilter.reset();
+      uiHands.left = null;
+      leftHoldUntil = 0;
+    }
+    if (rawHands.right) {
+      rightHoldUntil = wallMs + HAND_HOLD_MS;
+      uiHands.right = rightFilter.apply(tSec, rawHands.right, rightUiBuf);
+    } else if (!(uiHands.right && wallMs < rightHoldUntil)) {
+      rightFilter.reset();
+      uiHands.right = null;
+      rightHoldUntil = 0;
+    }
   }
 
   // ----------------------------------------------------------
@@ -1364,64 +1281,21 @@ SB.LiveEngine = function () {
     var ctx = overlayCtx;
     ctx.clearRect(0, 0, canvasEl.width, canvasEl.height);
 
-    var ageL = leftSlot.lastTMs ? leftSlot.landmarkAgeMs(now) : 0;
-    var ageR = rightSlot.lastTMs ? rightSlot.landmarkAgeMs(now) : 0;
-    stats.ageL = ageL;
-    stats.ageR = ageR;
-    stats.handL = leftSlot.status;
-    stats.handR = rightSlot.status;
-    stats.frameAgeMs = Math.min(
-      uiHands.left ? ageL : Infinity,
-      uiHands.right ? ageR : Infinity
-    );
-    if (!isFinite(stats.frameAgeMs)) stats.frameAgeMs = 0;
+    var age = rawHands.tMs ? Math.max(0, now - rawHands.tMs) : 0;
+    stats.frameAgeMs = age;
+    stats.handL = uiHands.left ? "tracking" : "lost";
+    stats.handR = uiHands.right ? "tracking" : "lost";
 
-    /*
-     * Pass 8: max lead within adaptive TTL (age-weighted), hard velocity clamp.
-     * Fade as age→TTL. Never extrapolate LOST / past-TTL (P5/P6 no-ghost).
-     * Never blank while holding inside TTL.
-     */
-    var freshMs = stats.holdTtlMs || SB.HAND_HOLD_TTL_MS || 160;
-    paintLeadSec = Math.min(
-      0.07,
-      Math.max(predictSec, stats.frameAgeMs / 1000 * 0.6 + predictSec * 0.7)
+    var dtSec = prevRaw.tMs ? Math.max(0, (rawHands.tMs - prevRaw.tMs) / 1000) : 0;
+    var leftDraw = predictHand(
+      uiHands.left, rawHands.left, prevRaw.left, dtSec, predictSec, leftPredBuf
+    );
+    var rightDraw = predictHand(
+      uiHands.right, rawHands.right, prevRaw.right, dtSec, predictSec, rightPredBuf
     );
 
-    function drawSlot(slot, ui, raw, prev, label) {
-      if (!ui) return;
-      var st = slot.status;
-      var tracking = st === SB.HAND_STATUS.TRACKING;
-      var holding = st === SB.HAND_STATUS.TEMPORARILY_LOST;
-      if (!tracking && !holding) return;
-      var age = slot.landmarkAgeMs(now);
-      if (!isFinite(age) || age > freshMs) return; /* adaptive freshness TTL */
-
-      var dtSec = 1 / 30;
-      if (prev && raw && slot.lastTMs && prevRaw.tMs) {
-        dtSec = Math.max(1e-3, (rawHands.tMs - prevRaw.tMs) / 1000);
-      }
-      var lead = 0;
-      if (prev && age < freshMs) {
-        var fade = 1 - age / Math.max(freshMs, 1);
-        /* Keep most of the lead while fresh; fade only near TTL edge */
-        var edge = fade * fade; /* stay snappy early in the TTL window */
-        if (tracking) {
-          lead = paintLeadSec * (0.55 + 0.45 * edge);
-        } else if (holding) {
-          lead = paintLeadSec * 0.75 * edge;
-        }
-      }
-      var drawn = predictHand(ui, raw, prev, dtSec, lead, slot.predBuf);
-      if (drawn) drawHand(ctx, drawn, label, false);
-    }
-
-    if (showDebugTrack) {
-      if (debugRawHands.left) drawHand(ctx, debugRawHands.left, "rawL", true);
-      if (debugRawHands.right) drawHand(ctx, debugRawHands.right, "rawR", true);
-    }
-
-    drawSlot(leftSlot, uiHands.left, rawHands.left, prevRaw.left, "L");
-    drawSlot(rightSlot, uiHands.right, rawHands.right, prevRaw.right, "R");
+    if (leftDraw) drawHand(ctx, leftDraw, "L", false);
+    if (rightDraw) drawHand(ctx, rightDraw, "R", false);
   }
 
   function drawHand(ctx, landmarks, label, isDebugRaw) {

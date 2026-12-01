@@ -8,7 +8,7 @@ import numpy as np
 # Dataset configuration
 # ---------------------------------------------------------
 
-SEQUENCE_LENGTH = 30
+SEQUENCE_LENGTH = 15
 
 HAND_NAMES = [
     "wrist",
@@ -107,6 +107,48 @@ def add_hand(features, hand):
 # Convert one readable JSON frame into numbers
 # ---------------------------------------------------------
 
+def normalized_hand(hand):
+
+    # Return zeros if the hand is not detected.
+    if not hand["detected"] or hand["landmarks"] is None:
+        return [0.0] * 63
+
+    landmarks = hand["landmarks"]
+
+    points = []
+
+    # Extract landmarks in the original order.
+    for name in HAND_NAMES:
+
+        point = landmarks.get(name)
+
+        if point is None:
+            return [0.0] * 63
+
+        points.append([
+            float(point["x"]),
+            float(point["y"]),
+            float(point["z"])
+        ])
+
+    points = np.asarray(points, dtype=np.float32)
+
+    # Center all hand landmarks around the wrist.
+    wrist = points[0].copy()
+    points = points - wrist
+
+    # Calculate palm length using the middle MCP.
+    scale = np.linalg.norm(points[9])
+
+    # Prevent invalid coordinates and division by zero.
+    if not np.isfinite(points).all() or scale < 1e-6:
+        return [0.0] * 63
+
+    # Normalize the size of the hand.
+    points = points / scale
+
+    return points.flatten().tolist()
+
 def frame_to_features(frame):
 
     features = []
@@ -134,15 +176,7 @@ def frame_to_features(frame):
     # Features 2-64
     # -------------------------------------------------
 
-    if left_hand["detected"] and left_hand["landmarks"] is not None:
-
-        for name in HAND_NAMES:
-            point = left_hand["landmarks"].get(name)
-            add_point(features, point)
-
-    else:
-        # 21 landmarks × XYZ
-        features.extend([0.0] * 63)
+    features.extend(normalized_hand(left_hand))
 
 
     # -------------------------------------------------
@@ -150,16 +184,7 @@ def frame_to_features(frame):
     # Features 65-127
     # -------------------------------------------------
 
-    if right_hand["detected"] and right_hand["landmarks"] is not None:
-
-        for name in HAND_NAMES:
-            point = right_hand["landmarks"].get(name)
-            add_point(features, point)
-
-    else:
-        # 21 landmarks × XYZ
-        features.extend([0.0] * 63)
-
+    features.extend(normalized_hand(right_hand))
 
     # -------------------------------------------------
     # 4. POSE COORDINATES
