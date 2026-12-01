@@ -672,7 +672,50 @@ html[data-perf-hud="1"] .track-hud.is-visible {
   to   { opacity: 1; filter: none; transform: none; }
 }
 .stream-sentence .word:hover,
+.stream-sentence .word:focus-within,
 .bubble-words .word:hover { background: var(--surface-3); }
+
+/* Per-word delete — appears on hover / keyboard focus */
+.stream-sentence .word .word-del {
+  position: absolute;
+  top: -11px;
+  left: 50%;
+  transform: translateX(-50%) scale(0.92);
+  z-index: 3;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  margin: 0;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  background: var(--surface-solid, var(--surface-2));
+  color: var(--text-2);
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 140ms var(--ease), transform 140ms var(--ease), color 140ms, border-color 140ms;
+}
+.stream-sentence .word:hover .word-del,
+.stream-sentence .word:focus-within .word-del {
+  opacity: 1;
+  pointer-events: auto;
+  transform: translateX(-50%) scale(1);
+}
+.stream-sentence .word .word-del:hover,
+.stream-sentence .word .word-del:focus-visible {
+  color: var(--red);
+  border-color: color-mix(in srgb, var(--red) 55%, var(--border-strong));
+  outline: none;
+}
+.stream-sentence .word.is-letter-run {
+  letter-spacing: 0.04em;
+  font-variant: all-small-caps;
+}
 .stream-sentence .word::after,
 .bubble-words .word::after {
   content: ""; position: absolute; left: 0.06em; right: 0.35em; bottom: 0.08em; height: 2px;

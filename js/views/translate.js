@@ -259,6 +259,10 @@ SB.TranslateView = function () {
         /* Hand left → allow the same gloss again on next raise */
         clearGlossLock();
         clearPending();
+        /* Seal any open fingerspelling run (W A N T → want). */
+        try {
+          if (transcript && transcript.finalizeLetters) transcript.finalizeLetters();
+        } catch (eFin) {}
         if (SB.HandshapeClassifier && SB.HandshapeClassifier.reset) {
           try { SB.HandshapeClassifier.reset(); } catch (e) {}
         }

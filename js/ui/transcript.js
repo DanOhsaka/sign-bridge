@@ -42,6 +42,8 @@ SB.Transcript = function (container, opts) {
   var pendingBreak = false;
   var lastWordEl = null;
   var startedAt = null;
+  var letterFinalizeTimer = null;
+  var LETTER_JOIN_MS = 900; /* pause before W A N T collapses to "want" */
 
   function setWorkspaceStatus(mode, live) {
     var status = document.getElementById("txStatus");
@@ -135,26 +137,123 @@ SB.Transcript = function (container, opts) {
     pendingBreak = false;
   }
 
-  /* one recognised token → one word appended to the growing sentence */
-  self.addToken = function (tok) {
-    ensureStream(tok);
-    appendBreakIfNeeded();
+  function isSingleLetter(text) {
+    return /^[A-Za-z]$/.test(String(text || "").trim());
+  }
 
-    var raw = (tok && tok.text != null) ? String(tok.text) : "";
-    var text = raw.replace(/\s+/g, " ").trim();
-    if (!text) return;
+  function clearLetterTimer() {
+    if (letterFinalizeTimer != null) {
+      clearTimeout(letterFinalizeTimer);
+      letterFinalizeTimer = null;
+    }
+  }
 
+  function scheduleLetterFinalize() {
+    clearLetterTimer();
+    letterFinalizeTimer = setTimeout(function () {
+      letterFinalizeTimer = null;
+      finalizeLetterRun();
+    }, LETTER_JOIN_MS);
+  }
+
+  /** Rewrite visible label while keeping conf / timestamp / delete controls. */
+  function setWordLabel(span, text, glyph) {
+    if (!span) return;
+    var label = ((glyph ? glyph + " " : "") + text).replace(/\s+/g, " ").trim();
+    var nodes = span.childNodes;
+    var i;
+    for (i = nodes.length - 1; i >= 0; i--) {
+      if (nodes[i].nodeType === 3) span.removeChild(nodes[i]);
+    }
+    var del = span.querySelector(".word-del");
+    var textNode = document.createTextNode(label + " ");
+    if (del && del.parentNode === span) span.insertBefore(textNode, del);
+    else span.insertBefore(textNode, span.firstChild);
+  }
+
+  function attachWordDelete(span) {
+    var del = document.createElement("button");
+    del.type = "button";
+    del.className = "word-del";
+    del.setAttribute("aria-label", "Remove “" + (span.dataset.text || "word") + "”");
+    del.title = "Remove this word";
+    del.textContent = "×";
+    del.addEventListener("click", function (e) {
+      e.preventDefault();
+      e.stopPropagation();
+      removeWordEl(span);
+    });
+    span.appendChild(del);
+    span.addEventListener("keydown", function (e) {
+      if (e.key === "Backspace" || e.key === "Delete") {
+        e.preventDefault();
+        removeWordEl(span);
+      }
+    });
+  }
+
+  function removeWordEl(span) {
+    if (!span || !sentence) return;
+    clearLetterTimer();
+    var wrap = span.closest ? span.closest(".word-wrap") : null;
+    var target = wrap || span;
+    var nextFocus = target.nextElementSibling || target.previousElementSibling;
+    target.remove();
+    if (lastWordEl === span) {
+      var words = sentence.querySelectorAll(".word");
+      lastWordEl = words.length ? words[words.length - 1] : null;
+    }
+    /* Drop orphan gaps left at edges */
+    SB.$$(".sentence-gap", sentence).forEach(function (gap) {
+      if (!gap.previousElementSibling || !gap.nextElementSibling) gap.remove();
+    });
+    if (!sentence.querySelector(".word")) {
+      self.clear();
+      SB.toast("Transcript empty", "info");
+      return;
+    }
+    if (nextFocus && typeof nextFocus.focus === "function") {
+      try { nextFocus.focus(); } catch (e) {}
+    }
+    SB.toast("Removed word", "info");
+  }
+
+  /**
+   * Collapse an open fingerspelling run (W A N T → want).
+   * Called after a short pause, utterance end, or a non-letter token.
+   */
+  function finalizeLetterRun() {
+    clearLetterTimer();
+    if (!lastWordEl || lastWordEl.dataset.letterRun !== "1") return;
+    var joined = String(lastWordEl.dataset.text || "").replace(/\s+/g, "").toLowerCase();
+    if (!joined) return;
+    lastWordEl.dataset.text = joined;
+    lastWordEl.dataset.letterRun = "0";
+    lastWordEl.classList.remove("is-letter-run");
+    setWordLabel(lastWordEl, joined, "");
+    var del = lastWordEl.querySelector(".word-del");
+    if (del) del.setAttribute("aria-label", "Remove “" + joined + "”");
+    var conf = parseFloat(lastWordEl.dataset.conf);
+    lastWordEl.title = "Confidence " +
+      (isNaN(conf) ? "—" : SB.confPct(conf)) +
+      " · joined letters → “" + joined + "” — hover × to remove";
+  }
+
+  function appendNewWord(tok, text, letterRun) {
     var now = new Date();
     var span = document.createElement("span");
-    span.className = "word is-live-word " + SB.confClass(tok.conf);
+    span.className = "word is-live-word " + SB.confClass(tok.conf) +
+      (letterRun ? " is-letter-run" : "");
     span.dataset.conf = tok.conf;
     span.dataset.text = text;
     span.dataset.ts = String(now.getTime());
-    var label = (tok.glyph ? tok.glyph + " " : "") + text;
-    /* trailing space so words read as a natural sentence */
-    span.appendChild(document.createTextNode(label + " "));
-    span.title = "Confidence " + SB.confPct(tok.conf) + " · " + SB_formatClock(now);
+    if (letterRun) span.dataset.letterRun = "1";
+    span.title = "Confidence " + SB.confPct(tok.conf) + " · " + SB_formatClock(now) +
+      " — hover × to remove";
     span.setAttribute("tabindex", "0");
+
+    setWordLabel(span, text, letterRun ? "" : tok.glyph);
+    attachWordDelete(span);
 
     var val = document.createElement("span");
     val.className = "conf-val";
@@ -189,12 +288,13 @@ SB.Transcript = function (container, opts) {
         btn.textContent = a;
         btn.addEventListener("click", function () {
           span.dataset.text = a;
-          while (span.firstChild) span.removeChild(span.firstChild);
-          span.appendChild(document.createTextNode(a + " "));
-          span.appendChild(val);
-          span.appendChild(ts);
+          span.dataset.letterRun = "0";
+          span.classList.remove("is-letter-run");
+          setWordLabel(span, a, tok.glyph);
           span.className = "word is-live-word " + SB.confClass(0.95);
-          span.title = "Confirmed manually · " + SB_formatClock(now);
+          span.title = "Confirmed manually · " + SB_formatClock(now) + " — hover × to remove";
+          var d = span.querySelector(".word-del");
+          if (d) d.setAttribute("aria-label", "Remove “" + a + "”");
           altRow.remove();
           updateCurrentSign({ text: a, conf: 0.95, glyph: tok.glyph });
         });
@@ -205,10 +305,54 @@ SB.Transcript = function (container, opts) {
     } else {
       sentence.appendChild(span);
     }
+    return span;
+  }
 
+  /* one recognised token → one word appended to the growing sentence */
+  self.addToken = function (tok) {
+    ensureStream(tok);
+    appendBreakIfNeeded();
+
+    var raw = (tok && tok.text != null) ? String(tok.text) : "";
+    var text = raw.replace(/\s+/g, " ").trim();
+    if (!text) return;
+
+    /* Fingerspelling: join consecutive single letters into one word. */
+    if (isSingleLetter(text)) {
+      var letter = text.toUpperCase();
+      if (lastWordEl && lastWordEl.dataset.letterRun === "1") {
+        var joined = String(lastWordEl.dataset.text || "") + letter;
+        lastWordEl.dataset.text = joined;
+        var prevConf = parseFloat(lastWordEl.dataset.conf);
+        if (!isNaN(prevConf) && typeof tok.conf === "number") {
+          lastWordEl.dataset.conf = String(Math.min(prevConf, tok.conf));
+        }
+        setWordLabel(lastWordEl, joined, "");
+        lastWordEl.classList.add("is-live-word");
+        var delBtn = lastWordEl.querySelector(".word-del");
+        if (delBtn) delBtn.setAttribute("aria-label", "Remove “" + joined + "”");
+        var confEl = lastWordEl.querySelector(".conf-val");
+        if (confEl && typeof tok.conf === "number") confEl.textContent = SB.confPct(tok.conf);
+        scheduleLetterFinalize();
+        scrollToLatest();
+        if (opts.onToken) opts.onToken(tok);
+        return;
+      }
+      finalizeLetterRun();
+      appendNewWord(tok, letter, true);
+      scheduleLetterFinalize();
+      scrollToLatest();
+      if (opts.onToken) opts.onToken(tok);
+      return;
+    }
+
+    finalizeLetterRun();
+    appendNewWord(tok, text, false);
     scrollToLatest();
     if (opts.onToken) opts.onToken(tok);
   };
+
+  self.finalizeLetters = finalizeLetterRun;
 
   /* Keep the newest guess at the bottom of the transcript pane. */
   function scrollToLatest() {
@@ -217,6 +361,7 @@ SB.Transcript = function (container, opts) {
 
   /* mark a soft pause between phrases — does NOT open a new card */
   self.endUtterance = function () {
+    finalizeLetterRun();
     if (sentence && sentence.querySelector(".word")) pendingBreak = true;
     if (lastWordEl) lastWordEl.classList.remove("is-live-word");
   };
@@ -226,6 +371,7 @@ SB.Transcript = function (container, opts) {
   };
 
   self.clear = function () {
+    clearLetterTimer();
     el.innerHTML = SB._TX_EMPTY_HTML;
     stream = null;
     sentence = null;
