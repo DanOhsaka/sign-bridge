@@ -61,6 +61,17 @@ SB.TranslateView = function () {
     return eng.hasClassifier();
   }
 
+  /** Push one recognition to Current Sign + Last Signed (+ transcript when committing). */
+  function publishRecognition(tok, opts) {
+    opts = opts || {};
+    if (!tok || !tok.text) return;
+    try {
+      if (transcript && transcript.setCurrentSign) transcript.setCurrentSign(tok);
+    } catch (eCur) {}
+    if (opts.commit && transcript) transcript.addToken(tok);
+    if (spotlight) spotlight.show(tok);
+  }
+
   function commitToken(tok, waitedMs) {
     if (!tok || !tok.text) return;
     var textKey = glossKey(tok.text);
@@ -77,8 +88,7 @@ SB.TranslateView = function () {
       source: tok.source || "live",
     };
     if (String(out.source).indexOf("live") !== 0 && tok.alt) out.alt = tok.alt;
-    transcript.addToken(out);
-    spotlight.show(out);
+    publishRecognition(out, { commit: true });
     try {
       var eng = live();
       if (eng && eng.noteConfirmMs) eng.noteConfirmMs(waitedMs || 0);
@@ -94,8 +104,10 @@ SB.TranslateView = function () {
   }
 
   function previewCurrent(tok) {
-    /* Show CURRENT SIGN immediately while confirm hold runs */
-    if (transcript && transcript.setCurrentSign) transcript.setCurrentSign(tok);
+    /* Show CURRENT SIGN immediately while confirm hold runs (before commit). */
+    try {
+      if (transcript && transcript.setCurrentSign) transcript.setCurrentSign(tok);
+    } catch (ePrev) {}
   }
 
   function considerLiveToken(tok) {
@@ -222,8 +234,8 @@ SB.TranslateView = function () {
           source: "live"
         };
 
-        transcript.addToken(token);
-        spotlight.show(token);
+        /* Same stream as Last Signed: Current Sign + transcript together. */
+        publishRecognition(token, { commit: true });
 
         console.log(
           "SignBridge transcript candidate:",
