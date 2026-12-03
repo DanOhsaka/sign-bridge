@@ -524,6 +524,9 @@ SB.Transcript = function (container, opts) {
     var text = raw.replace(/\s+/g, " ").trim();
     if (!text) return;
 
+    /* Keep CURRENT SIGN in lockstep with Last Signed / transcript. */
+    updateCurrentSign(tok);
+
     /* Fingerspelling: join consecutive single letters into one word. */
     if (isSingleLetter(text)) {
       var letter = text.toUpperCase();
