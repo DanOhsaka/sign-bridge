@@ -269,7 +269,7 @@ SB.TranslateView = function () {
           (live().hasClassifier()
             ? "recognizing…"
             : (overlayOn
-              ? "landmark overlay on — waiting for Holistic + LSTM recognition."
+              ? "landmark overlay on — waiting for SignBridge LSTM recognition."
               : "tracking, but overlay is off — turn on Landmarks to see the skeleton."));
 
       } else {
@@ -596,7 +596,7 @@ SB.TranslateView = function () {
       if (transcript && transcript.setStatus) transcript.setStatus("Live", true);
       if (transcript && transcript.setLiveHint) {
         transcript.setLiveHint(lstmOn
-          ? "Words stream here from SignBridge LSTM when a 15-frame Holistic window is confident."
+          ? "Words stream here from SignBridge LSTM when a 15-frame window is confident."
           : live().hasClassifier()
             ? "Words stream here as one sentence when the model is confident."
             : "Live tracks hands. Transcript words appear when SignBridge LSTM is confident.");
